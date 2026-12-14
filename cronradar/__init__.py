@@ -26,7 +26,7 @@ from .constants import (
 )
 
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 _USER_AGENT = f"CronRadar-Python/{__version__} (+https://cronradar.com)"
 
 
