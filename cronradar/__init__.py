@@ -185,7 +185,8 @@ def sync_monitor(
     monitor_key: str,
     schedule: str,
     source: Optional[str] = None,
-    name: Optional[str] = None
+    name: Optional[str] = None,
+    day_matching: Optional[str] = None
 ) -> None:
     """
     Register a monitor with CronRadar, setting up expectations for when it should run.
@@ -196,6 +197,8 @@ def sync_monitor(
         schedule: Cron expression defining when the job runs
         source: Source framework (e.g., "celery", "airflow"). Auto-detected if None.
         name: Human-readable name. Generated from key if None.
+        day_matching: "either" or "both": how a schedule restricting both day-of-month and
+            day-of-week is evaluated. Defaults to "both" when the source is APScheduler, else omitted.
 
     Returns:
         None
@@ -215,14 +218,19 @@ def sync_monitor(
         source = source or _detect_source()
         name = name or _generate_readable_name(monitor_key)
 
+        monitor_entry = {
+            'key': monitor_key,
+            'name': name,
+            'schedule': schedule,
+            'gracePeriod': DEFAULT_GRACE_PERIOD_SECONDS
+        }
+        resolved_day_matching = _resolve_day_matching(day_matching, source)
+        if resolved_day_matching:
+            monitor_entry['dayMatching'] = resolved_day_matching
+
         sync_request = {
             'source': source,
-            'monitors': [{
-                'key': monitor_key,
-                'name': name,
-                'schedule': schedule,
-                'gracePeriod': DEFAULT_GRACE_PERIOD_SECONDS
-            }]
+            'monitors': [monitor_entry]
         }
 
         url = f"{BASE_URL}/api/v1/sync"
@@ -261,7 +269,8 @@ def sync_monitors(
 
     Args:
         monitors: Iterable of dicts, each with 'key' and 'schedule' (required) and
-                  optional 'name' and 'grace_period'.
+                  optional 'name', 'grace_period' and 'day_matching' ("either" or "both";
+                  "both" by default when the source is APScheduler, else omitted).
         source: Source framework (e.g., "celery"). Auto-detected if None.
         version: Extension version reported to the server. Defaults to this SDK version.
 
@@ -269,25 +278,28 @@ def sync_monitors(
         Never throws - all errors are suppressed to protect the application.
     """
     try:
+        source = source or _detect_source()
         payload_monitors = []
         for m in (monitors or []):
             key = m.get('key')
             schedule = m.get('schedule')
             if not key or not schedule or not is_valid_monitor_key(key):
                 continue
-            payload_monitors.append({
+            payload_monitor = {
                 'key': key,
                 'name': m.get('name') or _generate_readable_name(key),
                 'schedule': schedule,
                 'gracePeriod': m.get('grace_period', m.get('gracePeriod', DEFAULT_GRACE_PERIOD_SECONDS)),
-            })
+            }
+            day_matching = _resolve_day_matching(m.get('day_matching', m.get('dayMatching')), source)
+            if day_matching:
+                payload_monitor['dayMatching'] = day_matching
+            payload_monitors.append(payload_monitor)
 
         api_key = os.environ.get(API_KEY_ENV_VAR, '')
         if not api_key:
             print(f"[CronRadar] Warning: CRONRADAR_API_KEY environment variable not set. {len(payload_monitors)} monitor(s) will not be synced.", file=sys.stderr)
             return
-
-        source = source or _detect_source()
 
         sync_request = {
             'source': source,
@@ -351,6 +363,9 @@ def _send_lifecycle_ping(
         params = []
         if schedule:
             params.append(f"schedule={quote(schedule)}")
+            day_matching = _resolve_day_matching(None, _detect_source())
+            if day_matching:
+                params.append(f"dayMatching={day_matching}")
         if message:
             params.append(f"message={quote(message)}")
 
@@ -365,6 +380,18 @@ def _send_lifecycle_ping(
     except Exception:
         # Silently fail to protect job execution
         pass
+
+
+def _resolve_day_matching(day_matching: Optional[str], source: Optional[str]) -> Optional[str]:
+    """
+    The day-matching rule to send, or None to let the server derive it from the source.
+    APScheduler's CronTrigger requires both day fields to match, so it sends "both".
+    """
+    if day_matching in ('either', 'both'):
+        return day_matching
+    if source == 'apscheduler':
+        return 'both'
+    return None
 
 
 def _detect_source() -> str:

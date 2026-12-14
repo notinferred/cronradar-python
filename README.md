@@ -148,7 +148,7 @@ with cronradar.job(key, schedule='0 2 * * *'):
 
 Same parameter semantics as `monitor`. The context manager re-raises any exception from the wrapped block; monitoring never swallows your exceptions.
 
-### `sync_monitor(key, schedule, source=None, name=None)`
+### `sync_monitor(key, schedule, source=None, name=None, day_matching=None)`
 
 Pre-registers a monitor without sending a ping. Used by extensions like `cronradar-celery` during application startup.
 
@@ -167,6 +167,7 @@ cronradar.sync_monitor(
 | `schedule` | `str` | yes | Cron expression. |
 | `source` | `str` | optional | Identifier for the framework or origin. |
 | `name` | `str` | optional | Human-readable display name. |
+| `day_matching` | `str` | optional | `"either"` or `"both"`: how a schedule that restricts both day-of-month and day-of-week is evaluated. When the source is APScheduler, which requires both, the SDK sends `"both"` (on `sync_monitor`, `sync_monitors` and schedule-carrying lifecycle pings); otherwise nothing is sent and CronRadar derives it from the source. |
 
 Used internally by extensions; rarely needed in application code.
 

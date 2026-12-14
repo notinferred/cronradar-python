@@ -385,3 +385,65 @@ class TestDetectSource:
         result = cronradar._detect_source()
         assert result in ['manual', 'celery', 'airflow', 'apscheduler',
                           'celery-direct', 'airflow-direct', 'django-direct', 'flask-direct']
+
+
+class TestDayMatching:
+    """APScheduler requires both day fields to match, so the SDK sends dayMatching=both for it."""
+
+    def setup_method(self):
+        os.environ['CRONRADAR_API_KEY'] = 'test-api-key-123'
+
+    def teardown_method(self):
+        os.environ.pop('CRONRADAR_API_KEY', None)
+
+    @staticmethod
+    def _body(mock_urlopen):
+        import json
+        return json.loads(mock_urlopen.call_args[0][0].data)
+
+    @patch('cronradar.urlopen')
+    def test_sync_monitor_sends_both_for_apscheduler(self, mock_urlopen):
+        cronradar.sync_monitor('test-job', '0 9 1 * 1', source='apscheduler')
+        assert self._body(mock_urlopen)['monitors'][0]['dayMatching'] == 'both'
+
+    @patch('cronradar.urlopen')
+    def test_sync_monitor_sends_nothing_for_other_sources(self, mock_urlopen):
+        cronradar.sync_monitor('test-job', '0 9 1 * 1', source='airflow')
+        assert 'dayMatching' not in self._body(mock_urlopen)['monitors'][0]
+
+    @patch('cronradar.urlopen')
+    def test_explicit_day_matching_overrides_source(self, mock_urlopen):
+        cronradar.sync_monitor('test-job', '0 9 1 * 1', source='apscheduler', day_matching='either')
+        assert self._body(mock_urlopen)['monitors'][0]['dayMatching'] == 'either'
+
+    @patch('cronradar.urlopen')
+    def test_invalid_day_matching_is_not_sent(self, mock_urlopen):
+        cronradar.sync_monitor('test-job', '0 9 1 * 1', source='airflow', day_matching='sometimes')
+        assert 'dayMatching' not in self._body(mock_urlopen)['monitors'][0]
+
+    @patch('cronradar.urlopen')
+    def test_sync_monitors_sends_per_monitor_value_and_apscheduler_default(self, mock_urlopen):
+        cronradar.sync_monitors([
+            {'key': 'a', 'schedule': '0 9 1 * 1'},
+            {'key': 'b', 'schedule': '0 9 1 * 1', 'day_matching': 'either'},
+        ], source='apscheduler')
+        a, b = self._body(mock_urlopen)['monitors']
+        assert a['dayMatching'] == 'both'
+        assert b['dayMatching'] == 'either'
+
+    @patch('cronradar.urlopen')
+    def test_sync_monitors_sends_nothing_for_other_sources(self, mock_urlopen):
+        cronradar.sync_monitors([{'key': 'a', 'schedule': '0 9 1 * 1'}], source='airflow')
+        assert 'dayMatching' not in self._body(mock_urlopen)['monitors'][0]
+
+    @patch('cronradar._detect_source', return_value='apscheduler')
+    @patch('cronradar.urlopen')
+    def test_lifecycle_ping_with_schedule_carries_day_matching(self, mock_urlopen, _):
+        cronradar.start_job('test-job', schedule='0 9 1 * 1')
+        assert 'dayMatching=both' in mock_urlopen.call_args[0][0].full_url
+
+    @patch('cronradar._detect_source', return_value='apscheduler')
+    @patch('cronradar.urlopen')
+    def test_lifecycle_ping_without_schedule_omits_it(self, mock_urlopen, _):
+        cronradar.start_job('test-job')
+        assert 'dayMatching' not in mock_urlopen.call_args[0][0].full_url
