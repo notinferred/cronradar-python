@@ -6,6 +6,7 @@ import os
 import pytest
 from unittest.mock import patch, MagicMock
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
 
 import cronradar
 
@@ -264,8 +265,10 @@ class TestJobContextManager:
         with cronradar.job('test-job'):
             pass
 
-        mock_start.assert_called_once_with('test-job', None)
-        mock_complete.assert_called_once_with('test-job')
+        run_id = mock_start.call_args.kwargs['run_id']
+        assert len(run_id) == 32
+        mock_start.assert_called_once_with('test-job', None, run_id=run_id)
+        mock_complete.assert_called_once_with('test-job', run_id=run_id)
 
     @patch('cronradar.fail_job')
     @patch('cronradar.start_job')
@@ -276,7 +279,59 @@ class TestJobContextManager:
                 raise ValueError('Test error')
 
         mock_start.assert_called_once()
-        mock_fail.assert_called_once_with('test-job', 'Test error')
+        mock_fail.assert_called_once_with('test-job', 'Test error', run_id=mock_start.call_args.kwargs['run_id'])
+
+    @patch('cronradar.urlopen')
+    def test_nested_jobs_share_ids_only_with_their_own_terminal_reports(self, send):
+        original = ValueError('inner failed')
+        with cronradar.job('overlap', schedule='0 2 * * *'):
+            with pytest.raises(ValueError) as caught:
+                with cronradar.job('overlap', schedule='0 2 * * *'):
+                    raise original
+        assert caught.value is original
+        urls = [urlsplit(call.args[0].full_url) for call in send.call_args_list]
+        assert [url.path.split('/')[-1] for url in urls] == ['start', 'start', 'fail', 'complete']
+        outer, inner, failed, completed = [parse_qs(url.query)['run_id'][0] for url in urls]
+        assert outer != inner
+        assert outer == completed
+        assert inner == failed
+
+    @patch('cronradar.urlopen')
+    def test_manual_lifecycle_encodes_run_id_and_attempt(self, send):
+        run_id = 'job / 2+3 & 4'
+        cronradar.start_job('manual', '0 * * * *', run_id=run_id, attempt=0)
+        cronradar.fail_job('manual', 'fail', run_id=run_id, attempt=0)
+        cronradar.complete_job('manual', run_id=run_id, attempt=1)
+        params = [parse_qs(urlsplit(c.args[0].full_url).query) for c in send.call_args_list]
+        assert [q['run_id'] for q in params] == [[run_id]] * 3
+        assert [q['attempt'] for q in params] == [['0'], ['0'], ['1']]
+        assert params[0]['schedule'] == ['0 * * * *']
+        assert params[1]['message'] == ['fail']
+
+    @patch('cronradar.urlopen')
+    def test_invalid_metadata_does_not_drop_reports(self, send):
+        for run_id in [23, '   ', 'x' * 129, '🐍' * 65, '\ud800', None]:
+            cronradar.complete_job('manual', run_id=run_id, attempt=0)
+            assert not urlsplit(send.call_args.args[0].full_url).query
+        for attempt in [-1, True, 0.5, 2147483648]:
+            cronradar.complete_job('manual', run_id='valid', attempt=attempt)
+            assert urlsplit(send.call_args.args[0].full_url).query == 'run_id=valid'
+        assert send.call_count == 10
+
+    @patch('cronradar.uuid4', side_effect=OSError)
+    @patch('cronradar.urlopen')
+    def test_failures_in_diagnostics_preserve_the_job_exception(self, send, _):
+        class BrokenMessage(Exception):
+            def __str__(self):
+                raise RuntimeError('no message')
+
+        original = BrokenMessage()
+        with pytest.raises(BrokenMessage) as caught:
+            with cronradar.job('test-job'):
+                raise original
+        assert original is caught.value
+        assert send.call_count == 2
+        assert parse_qs(urlsplit(send.call_args.args[0].full_url).query) == {'message': ['Job failed']}
 
     @patch('cronradar.fail_job')
     @patch('cronradar.start_job')

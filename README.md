@@ -49,7 +49,7 @@ Pass the schedule on every report, not only the first.
 
 ## Manual lifecycle
 
-For finer-grained tracking — duration measurement, explicit failure messages, hung-job detection — use the lifecycle endpoints.
+Use the context manager to measure duration and report failures automatically. Starting in 0.1.4, each block gets a fresh run ID. Overlapping executions of the same job stay separate in run history.
 
 ### Context manager (recommended)
 
@@ -70,16 +70,20 @@ The context manager:
 
 ### Manual call style
 
+To send each report yourself, use the same `run_id` for the start and its completion or failure. Use an opaque ID up to 128 characters. When retrying the same run, keep the ID and increment the optional zero-based `attempt`.
+
 ```python
 import cronradar
+from uuid import uuid4
 
-cronradar.start_job('daily-backup')
+run_id = uuid4().hex
+cronradar.start_job('daily-backup', schedule='0 2 * * *', run_id=run_id)
 try:
     run_backup()
-    cronradar.complete_job('daily-backup')
-except Exception as e:
-    cronradar.fail_job('daily-backup', str(e))
-    raise   # always re-raise — monitoring observes, never alters behavior
+    cronradar.complete_job('daily-backup', run_id=run_id)
+except Exception:
+    cronradar.fail_job('daily-backup', 'Backup failed', run_id=run_id)
+    raise
 ```
 
 ## Reference
@@ -102,7 +106,7 @@ Raises: never. Network errors and 4xx/5xx responses are caught and logged to `st
 
 Grace period is configured per-monitor on CronRadar (default 60 seconds; set via the dashboard or the `grace_period` argument to `sync_monitor`). It's not a per-ping argument.
 
-### `start_job(key)`
+### `start_job(key, schedule=None, *, run_id=None, attempt=None)`
 
 Records that a job has begun executing.
 
@@ -112,7 +116,7 @@ cronradar.start_job(key)
 
 Used in conjunction with `complete_job` or `fail_job` to measure duration and detect hung jobs.
 
-### `complete_job(key)`
+### `complete_job(key, *, run_id=None, attempt=None)`
 
 Records successful completion.
 
@@ -122,7 +126,7 @@ cronradar.complete_job(key)
 
 Pair with a prior `start_job(key)` to record duration in the dashboard.
 
-### `fail_job(key, message=None)`
+### `fail_job(key, message=None, *, run_id=None, attempt=None)`
 
 Records explicit failure.
 
@@ -271,8 +275,8 @@ For Celery Beat tasks, keep the existing key with the integration's monitor-key 
 - **Agent-friendly index:** [docs.cronradar.com/llms.txt](https://docs.cronradar.com/llms.txt)
 - **OpenAPI spec:** [docs.cronradar.com/openapi.json](https://docs.cronradar.com/openapi.json)
 - **PyPI:** [pypi.org/project/cronradar](https://pypi.org/project/cronradar)
-- **GitHub:** [github.com/cronradar/cronradar-python](https://github.com/cronradar/cronradar-python)
-- **Celery extension:** [github.com/cronradar/cronradar-celery](https://github.com/cronradar/cronradar-celery)
+- [Python source](https://github.com/notinferred/cronradar-python)
+- [Celery extension](https://github.com/notinferred/cronradar-celery)
 - **Support:** support@cronradar.com
 
 ## License

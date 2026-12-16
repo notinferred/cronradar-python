@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import quote
+from uuid import uuid4
 
 from .constants import (
     BASE_URL,
@@ -23,10 +24,11 @@ from .constants import (
     DEFAULT_GRACE_PERIOD_SECONDS,
     API_KEY_ENV_VAR,
     is_valid_monitor_key,
+    utf16_length,
 )
 
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 _USER_AGENT = f"CronRadar-Python/{__version__} (+https://cronradar.com)"
 
 
@@ -72,7 +74,10 @@ def monitor(monitor_key: str, schedule: Optional[str] = None) -> None:
         print(f"[CronRadar] Error during monitor: {e}", file=sys.stderr)
 
 
-def start_job(monitor_key: str, schedule: Optional[str] = None) -> None:
+def start_job(
+    monitor_key: str, schedule: Optional[str] = None, *,
+    run_id: Optional[str] = None, attempt: Optional[int] = None
+) -> None:
     """
     Signal that a job has started executing.
     Used for lifecycle tracking to detect hung jobs and measure execution duration.
@@ -80,6 +85,8 @@ def start_job(monitor_key: str, schedule: Optional[str] = None) -> None:
     Args:
         monitor_key: The monitor key identifying your job
         schedule: Optional cron schedule for auto-registration if monitor doesn't exist
+        run_id: Opaque execution ID shared with the completion or failure report
+        attempt: Zero-based retry attempt for that run
 
     Returns:
         None
@@ -95,18 +102,22 @@ def start_job(monitor_key: str, schedule: Optional[str] = None) -> None:
         if not api_key:
             return
 
-        _send_lifecycle_ping(monitor_key, 'start', api_key, schedule)
+        _send_lifecycle_ping(monitor_key, 'start', api_key, schedule, run_id=run_id, attempt=attempt)
     except Exception as e:
         print(f"[CronRadar] Error during start_job: {e}", file=sys.stderr)
 
 
-def complete_job(monitor_key: str) -> None:
+def complete_job(
+    monitor_key: str, *, run_id: Optional[str] = None, attempt: Optional[int] = None
+) -> None:
     """
     Signal that a job has completed successfully.
     Used for lifecycle tracking to record completion time and calculate duration.
 
     Args:
         monitor_key: The monitor key identifying your job
+        run_id: Same execution ID as the start report
+        attempt: Same zero-based attempt as the start report
 
     Returns:
         None
@@ -122,12 +133,15 @@ def complete_job(monitor_key: str) -> None:
         if not api_key:
             return
 
-        _send_lifecycle_ping(monitor_key, 'complete', api_key)
+        _send_lifecycle_ping(monitor_key, 'complete', api_key, run_id=run_id, attempt=attempt)
     except Exception as e:
         print(f"[CronRadar] Error during complete_job: {e}", file=sys.stderr)
 
 
-def fail_job(monitor_key: str, message: Optional[str] = None) -> None:
+def fail_job(
+    monitor_key: str, message: Optional[str] = None, *,
+    run_id: Optional[str] = None, attempt: Optional[int] = None
+) -> None:
     """
     Signal that a job has failed.
     Triggers immediate alerts without waiting for grace period.
@@ -135,6 +149,8 @@ def fail_job(monitor_key: str, message: Optional[str] = None) -> None:
     Args:
         monitor_key: The monitor key identifying your job
         message: Optional failure message for debugging
+        run_id: Same execution ID as the start report
+        attempt: Same zero-based attempt as the start report
 
     Returns:
         None
@@ -150,7 +166,7 @@ def fail_job(monitor_key: str, message: Optional[str] = None) -> None:
         if not api_key:
             return
 
-        _send_lifecycle_ping(monitor_key, 'fail', api_key, message=message)
+        _send_lifecycle_ping(monitor_key, 'fail', api_key, message=message, run_id=run_id, attempt=attempt)
     except Exception as e:
         print(f"[CronRadar] Error during fail_job: {e}", file=sys.stderr)
 
@@ -159,7 +175,7 @@ def fail_job(monitor_key: str, message: Optional[str] = None) -> None:
 def job(monitor_key: str, schedule: Optional[str] = None):
     """
     Context manager for monitoring code blocks with lifecycle tracking.
-    Handles start/complete/fail signals automatically.
+    A fresh run ID links each block's start to its completion or failure.
 
     Example:
         with cronradar.job('backup-job', schedule='0 2 * * *'):
@@ -172,13 +188,22 @@ def job(monitor_key: str, schedule: Optional[str] = None):
     Yields:
         None
     """
-    start_job(monitor_key, schedule)
+    try:
+        run_id = uuid4().hex
+    except Exception:
+        run_id = None
+    start_job(monitor_key, schedule, run_id=run_id)
     try:
         yield
-        complete_job(monitor_key)
     except Exception as e:
-        fail_job(monitor_key, str(e))
-        raise  # Re-raise to preserve original behavior
+        try:
+            message = str(e)
+        except Exception:
+            message = 'Job failed'
+        fail_job(monitor_key, message, run_id=run_id)
+        raise
+    else:
+        complete_job(monitor_key, run_id=run_id)
 
 
 def sync_monitor(
@@ -352,7 +377,9 @@ def _send_lifecycle_ping(
     endpoint: str,
     api_key: str,
     schedule: Optional[str] = None,
-    message: Optional[str] = None
+    message: Optional[str] = None,
+    run_id: Optional[str] = None,
+    attempt: Optional[int] = None
 ) -> None:
     """Send lifecycle ping (start/complete/fail) internally."""
     try:
@@ -368,6 +395,18 @@ def _send_lifecycle_ping(
                 params.append(f"dayMatching={day_matching}")
         if message:
             params.append(f"message={quote(message)}")
+        identifier = run_id.strip() if isinstance(run_id, str) else ''
+        if identifier and utf16_length(identifier) <= 128:
+            try:
+                encoded = quote(identifier, safe='')
+            except UnicodeEncodeError:
+                encoded = None
+        else:
+            encoded = None
+        if encoded:
+            params.append(f"run_id={encoded}")
+            if type(attempt) is int and 0 <= attempt <= 2147483647:
+                params.append(f"attempt={attempt}")
 
         if params:
             url += "?" + "&".join(params)
