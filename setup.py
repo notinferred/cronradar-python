@@ -5,18 +5,18 @@ with open("README.md", "r", encoding="utf-8") as fh:
 
 setup(
     name="cronradar",
-    version="0.1.3",
+    version="0.1.4",
     author="CronRadar",
     author_email="support@cronradar.com",
     description="Non-blocking lifecycle and heartbeat monitoring for Python scheduled jobs, with missed-run, failure, and stuck-run detection.",
     long_description=long_description,
     long_description_content_type="text/markdown",
-    url="https://github.com/cronradar/cronradar-python",
+    url="https://github.com/notinferred/cronradar-python",
     project_urls={
         "Documentation": "https://docs.cronradar.com/integrations/python",
         "Product": "https://cronradar.com/python",
-        "Source": "https://github.com/cronradar/cronradar-python",
-        "Tracker": "https://github.com/cronradar/cronradar-python/issues",
+        "Source": "https://github.com/notinferred/cronradar-python",
+        "Tracker": "https://github.com/notinferred/cronradar-python/issues",
     },
     packages=find_packages(),
     classifiers=[
